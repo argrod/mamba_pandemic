@@ -1,0 +1,19 @@
+data:
+    n_compartments: 4       # e.g. S, I, R, D
+    n_params: 3             # e.g. β, γ, μ
+    forecast_horizon: 10    # steps ahead to predict
+model:
+    d_model: 64
+    n_layers: 4
+    d_state: 16
+    d_conv: 4
+    expand: 2
+training:
+    batch_size: 64
+    lr: 1e-3
+    n_epochs: 50
+    val_fraction: 0.1
+    lambda_inference: 0.5   # weight on inference loss; forecasting = 1 - λ
+misc:
+    device: "cpu"
+    seed: 42
