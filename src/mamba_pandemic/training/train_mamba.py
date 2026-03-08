@@ -17,13 +17,12 @@ import torch.nn as nn
 from pathlib import Path
 from torch.utils.data import DataLoader, random_split
 
-from mamba_wrapper.mamba_wrappers.MambaWrapper import MambaWrapper
+from mamba_pandemic.mamba_wrappers.MambaEmulator import MambaEmulator
 
 DEFAULT_CONFIG = {
     "data": {
         "n_compartments": 4,       # e.g. S, I, R, D
         "n_params": 3,             # e.g. β, γ, μ
-        "forecast_horizon": 10,    # steps ahead to predict
     },
     "model": {
         "d_model": 64,
@@ -37,10 +36,9 @@ DEFAULT_CONFIG = {
         "lr": 1e-3,
         "n_epochs": 50,
         "val_fraction": 0.1,
-        "lambda_inference": 0.5,   # weight on inference loss; forecasting = 1 - λ
     },
     "misc": {
-        "device": "cuda" if torch.cuda.is_available() else "cpu",
+        "device": "cpu",
         "seed": 42,
     }
 }
@@ -70,65 +68,57 @@ def load_config(config_path: Path):
 
 
 def combined_loss(
-    theta_hat: torch.Tensor,
-    theta: torch.Tensor,
     forecast: torch.Tensor,
     future: torch.Tensor,
-    lam: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
-    Returns (total_loss, inference_loss, forecast_loss).
-    All losses are MSE; counts can be log-scaled upstream if desired.
+    Returns forecast_loss (MSE); counts can be log-scaled upstream if desired.
     """
-    l_inf  = nn.functional.mse_loss(theta_hat, theta)
     l_fore = nn.functional.mse_loss(forecast, future)
-    total  = lam * l_inf + (1.0 - lam) * l_fore
-    return total, l_inf, l_fore
+    return l_fore
 
 # ---------------------------------------------------------------------------
 # Training / validation steps
 # ---------------------------------------------------------------------------
 
-def train_epoch(model, loader, optimiser, lam, device):
+def train_epoch(model, loader, optimiser, device):
     model.train()
-    totals = dict(loss=0., inf=0., fore=0.)
+    totals = dict(loss=0.)
 
-    for counts, theta, future in loader:
+    for counts, theta in loader:
         counts = counts.to(device)   # (B, T, C)
         theta  = theta.to(device)    # (B, n_params)
-        future = future.to(device)   # (B, k, C)
+        counts_past = counts[:, :-1, :]
+        counts_future = counts[:, 1:, :]
 
         optimiser.zero_grad()
-        theta_hat, forecast = model(counts)
+        forecast = model(theta, counts_past)
 
-        loss, l_inf, l_fore = combined_loss(theta_hat, theta, forecast, future, lam)
+        loss = combined_loss(forecast, counts_future)
         loss.backward()
         optimiser.step()
 
         totals["loss"] += loss.item()
-        totals["inf"]  += l_inf.item()
-        totals["fore"] += l_fore.item()
 
     n = len(loader)
     return {k: v / n for k, v in totals.items()}
 
 
 @torch.no_grad()
-def val_epoch(model, loader, lam, device):
+def val_epoch(model, loader, device):
     model.eval()
     totals = dict(loss=0., inf=0., fore=0.)
 
-    for counts, theta, future in loader:
+    for counts, theta in loader:
         counts = counts.to(device)
         theta  = theta.to(device)
-        future = future.to(device)
+        counts_past = counts[:, :-1, :]
+        counts_future = counts[:, 1:, :]
 
-        theta_hat, forecast = model(counts)
-        loss, l_inf, l_fore = combined_loss(theta_hat, theta, forecast, future, lam)
+        forecast = model(theta, counts_past)
+        loss = combined_loss(forecast, counts_future)
 
         totals["loss"] += loss.item()
-        totals["inf"]  += l_inf.item()
-        totals["fore"] += l_fore.item()
 
     n = len(loader)
     return {k: v / n for k, v in totals.items()}
@@ -137,7 +127,7 @@ def val_epoch(model, loader, lam, device):
 # Main
 # ---------------------------------------------------------------------------
 
-def train(dataset, config: dict = CONFIG):
+def train(dataset, config: dict = DEFAULT_CONFIG):
     torch.manual_seed(config["seed"])
     device = torch.device(config["device"])
 
@@ -150,15 +140,14 @@ def train(dataset, config: dict = CONFIG):
     val_loader   = DataLoader(val_ds,   batch_size=config["batch_size"], shuffle=False)
 
     # --- model ---
-    model = MambaEpiWrapper(
-        n_compartments   = config["n_compartments"],
-        n_params         = config["n_params"],
-        d_model          = config["d_model"],
-        n_layers         = config["n_layers"],
-        forecast_horizon = config["forecast_horizon"],
-        d_state          = config["d_state"],
-        d_conv           = config["d_conv"],
-        expand           = config["expand"],
+    model = MambaEmulator(
+        n_compartments=config["data"]["n_compartments"],
+        n_params=config["data"]["n_params"],
+        d_model=config["model"]["d_model"],
+        n_layers=config["model"]["n_layers"],
+        d_state=config["model"]["d_state"],
+        d_conv=config["model"]["d_conv"],
+        expand=config["model"]["expand"],
     ).to(device)
 
     print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
@@ -173,8 +162,8 @@ def train(dataset, config: dict = CONFIG):
     # --- training loop ---
     history = []
     for epoch in range(1, config["n_epochs"] + 1):
-        tr = train_epoch(model, train_loader, optimiser, lam, device)
-        vl = val_epoch(model, val_loader, lam, device)
+        tr = train_epoch(model, train_loader, optimiser, device)
+        vl = val_epoch(model, val_loader, device)
         scheduler.step()
 
         history.append({"epoch": epoch, "train": tr, "val": vl})
@@ -182,9 +171,7 @@ def train(dataset, config: dict = CONFIG):
         print(
             f"Epoch {epoch:3d}/{config['n_epochs']} | "
             f"train loss {tr['loss']:.4f} "
-            f"(inf {tr['inf']:.4f}, fore {tr['fore']:.4f}) | "
             f"val loss {vl['loss']:.4f} "
-            f"(inf {vl['inf']:.4f}, fore {vl['fore']:.4f})"
         )
 
     return model, history
@@ -198,11 +185,10 @@ if __name__ == "__main__":
     # Replace this with your SyntheticEpiDataset
     from torch.utils.data import TensorDataset
 
-    T, C, K, P, N = 100, 4, CONFIG["forecast_horizon"], CONFIG["n_params"], 2000
+    T, C, K, P, N = 100, 4, DEFAULT_CONFIG["forecast_horizon"], DEFAULT_CONFIG["n_params"], 2000
     dummy_dataset = TensorDataset(
         torch.randn(N, T, C),   # counts
         torch.randn(N, P),      # theta
-        torch.randn(N, K, C),   # future counts
     )
 
     model, history = train(dummy_dataset)
