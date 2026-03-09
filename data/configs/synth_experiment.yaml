@@ -1,9 +1,11 @@
 seed: 42
-device: "cpu"
+device: "cuda"
 data:
     val_fraction: 0.3
-    n_components: 4
+    test_fraction: 0.2
+    n_compartments: 4
     n_params: 3
+    n_trajectories: 200
     n_timesteps: 2000
     x0: 
         - 15
@@ -27,3 +29,4 @@ model:
     batch_size: 16
 training:
     n_epochs: 100
+    lr: 1.e-3
