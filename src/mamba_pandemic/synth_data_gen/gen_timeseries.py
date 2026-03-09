@@ -109,14 +109,17 @@ class SyntheticDataset(Dataset):
     ):
         super().__init__()
 
+        self.n_trajectories = n_trajectories
         self.T = T
 
         if theta_low is None:
             theta_low  = torch.tensor([0.5, 0.1, 0.0])
         if theta_high is None:
             theta_high = torch.tensor([2.0, 1.0, 3.14])
-        theta_low = torch.tensor(theta_low)
-        theta_high = torch.tensor(theta_high)
+        if not isinstance(theta_low, torch.Tensor):
+            theta_low = torch.tensor(theta_low)
+        if not isinstance(theta_high, torch.Tensor):
+            theta_high = torch.tensor(theta_high)
         if x0 is None:
             x0 = torch.zeros(4)
 
@@ -132,7 +135,7 @@ class SyntheticDataset(Dataset):
         # init trajectories
         self.trajectories = torch.stack([
             generate_trajectory(self.thetas[idx], x0, T)
-            for idx in range(self.trajectories)
+            for idx in range(self.n_trajectories)
         ])
 
     def __len__(self) -> int:
