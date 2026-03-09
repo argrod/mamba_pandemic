@@ -1,7 +1,7 @@
-from .epi_synth_dataset import SyntheticEpiDataset
-from .gen_timesiers import SyntheticDataset
+# from .epi_synth_dataset import SyntheticEpiDataset
+from .gen_timeseries import SyntheticDataset
 
 __all__ = [
-    "SyntheticEpiDataset",
+    # "SyntheticEpiDataset",
     "SyntheticDataset",
 ]
