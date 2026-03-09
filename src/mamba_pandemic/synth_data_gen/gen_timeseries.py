@@ -115,6 +115,8 @@ class SyntheticDataset(Dataset):
             theta_low  = torch.tensor([0.5, 0.1, 0.0])
         if theta_high is None:
             theta_high = torch.tensor([2.0, 1.0, 3.14])
+        theta_low = torch.tensor(theta_low)
+        theta_high = torch.tensor(theta_high)
         if x0 is None:
             x0 = torch.zeros(4)
 
