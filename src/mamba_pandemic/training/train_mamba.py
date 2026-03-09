@@ -15,7 +15,7 @@ import argparse
 import torch
 import torch.nn as nn
 from pathlib import Path
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Dataset, random_split
 
 from mamba_pandemic.mamba_wrappers.MambaEmulator import MambaEmulator
 
@@ -67,7 +67,7 @@ def load_config(config_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def combined_loss(
+def forecast_loss(
     forecast: torch.Tensor,
     future: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -94,7 +94,7 @@ def train_epoch(model, loader, optimiser, device):
         optimiser.zero_grad()
         forecast = model(theta, counts_past)
 
-        loss = combined_loss(forecast, counts_future)
+        loss = forecast_loss(forecast, counts_future)
         loss.backward()
         optimiser.step()
 
@@ -116,7 +116,7 @@ def val_epoch(model, loader, device):
         counts_future = counts[:, 1:, :]
 
         forecast = model(theta, counts_past)
-        loss = combined_loss(forecast, counts_future)
+        loss = forecast_loss(forecast, counts_future)
 
         totals["loss"] += loss.item()
 
@@ -157,8 +157,6 @@ def train(dataset, config: dict = DEFAULT_CONFIG):
         optimiser, T_max=config["n_epochs"]
     )
 
-    lam = config["lambda_inference"]
-
     # --- training loop ---
     history = []
     for epoch in range(1, config["n_epochs"] + 1):
@@ -177,6 +175,70 @@ def train(dataset, config: dict = DEFAULT_CONFIG):
     return model, history
 
 
+class MambaTrainer:
+    """
+    Trainer class for training Mamba-based models.
+    
+    Parameters
+    ----------
+    config : dict
+        Configuration for Mamba training.
+    """
+    def __init__(
+        self,
+        config: dict = DEFAULT_CONFIG,
+    ):
+        self.config = config
+
+    def train(
+        self,
+        dataset: Dataset,
+    ):
+        torch.manual_seed(self.config["seed"])
+        device = torch.device(self.config["device"])
+
+        # --- split dataset ---
+        n_val   = int(len(dataset) * self.config['data']["val_fraction"])
+        n_train = len(dataset) - n_val
+        train_ds, val_ds = random_split(dataset, [n_train, n_val])
+
+        train_loader = DataLoader(train_ds, batch_size=self.config['model']["batch_size"], shuffle=True)
+        val_loader   = DataLoader(val_ds,   batch_size=self.config['model']["batch_size"], shuffle=False)
+
+        # --- model ---
+        model = MambaEmulator(
+            n_compartments=self.config["data"]["n_compartments"],
+            n_params=self.config["data"]["n_params"],
+            d_model=self.config["model"]["d_model"],
+            n_layers=self.config["model"]["n_layers"],
+            d_state=self.config["model"]["d_state"],
+            d_conv=self.config["model"]["d_conv"],
+            expand=self.config["model"]["expand"],
+        ).to(device)
+
+        print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+
+        optimiser = torch.optim.AdamW(model.parameters(), lr=self.config["lr"])
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimiser, T_max=self.config["training"]["n_epochs"]
+        )
+
+        # --- training loop ---
+        history = []
+        for epoch in range(1, self.config["training"]["n_epochs"] + 1):
+            tr = train_epoch(model, train_loader, optimiser, device)
+            vl = val_epoch(model, val_loader, device)
+            scheduler.step()
+
+            history.append({"epoch": epoch, "train": tr, "val": vl})
+
+            print(
+                f"Epoch {epoch:3d}/{self.config['n_epochs']} | "
+                f"train loss {tr['loss']:.4f} "
+                f"val loss {vl['loss']:.4f} "
+            )
+
+        return model, history
 # ---------------------------------------------------------------------------
 # Entry point — swap in your real dataset here
 # ---------------------------------------------------------------------------
@@ -185,10 +247,12 @@ if __name__ == "__main__":
     # Replace this with your SyntheticEpiDataset
     from torch.utils.data import TensorDataset
 
-    T, C, K, P, N = 100, 4, DEFAULT_CONFIG["forecast_horizon"], DEFAULT_CONFIG["n_params"], 2000
+    T, C, P, N = 100, 4, DEFAULT_CONFIG["n_params"], 2000
     dummy_dataset = TensorDataset(
         torch.randn(N, T, C),   # counts
         torch.randn(N, P),      # theta
     )
 
-    model, history = train(dummy_dataset)
+    # init the trainer
+    trainer = MambaTrainer(DEFAULT_CONFIG)
+    model, history = trainer.train(dummy_dataset)
