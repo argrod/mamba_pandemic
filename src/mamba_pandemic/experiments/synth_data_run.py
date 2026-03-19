@@ -2,7 +2,10 @@ import pickle
 import yaml
 import argparse
 import uuid
-import pandas as pd
+import torch
+import torch.nn as nn
+import matplotlib.pyplot as plt
+from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 
 from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset
@@ -25,6 +28,113 @@ def parse_arguments():
     args = parser.parse_args()
 
     return args
+
+mse_loss = nn.MSELoss(reduction="sum")
+
+@torch.no_grad()
+def generate_timesteps(
+    dataset: Dataset,
+    model: nn.Module,
+    device,
+    batch_size: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    targets = []
+    predictions = []
+    test_loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
+    model.eval()
+    for trajectory, theta in test_loader:
+        trajectory = trajectory.to(device)
+        theta = theta.to(device)
+        starting_point = trajectory[:, :1, :]
+        # dont count the starting value
+        n_steps_to_gen = trajectory.shape[1] - 1
+        target = trajectory[:,1:,:]
+        # generate a full trajectory
+        y_hat = model.generate(
+            theta, n_steps=n_steps_to_gen,
+            x0=starting_point,
+        )
+
+        targets.append(target)
+        predictions.append(y_hat)
+
+    targets = torch.cat(targets).cpu()
+    predictions = torch.cat(predictions).cpu()
+    return targets, predictions
+
+def plot_reconstructed_signal(
+    prediction: torch.Tensor,
+    target: torch.Tensor,
+    save_directory: Path,
+    filename: str,
+):
+    colours = {"prediction": "seagreen", "target": "orangered"}
+    fig, ax = plt.subplots(4,1,figsize=(8,11))
+    
+    print(prediction.shape)
+    for idx, a in enumerate(ax.flatten()):
+        a.plot(
+            prediction[:, idx],
+            alpha=0.7,
+            c=colours["prediction"],
+            label="Predicted",
+        )
+        a.plot(
+            target[:, idx],
+            alpha=0.7,
+            c=colours["target"],
+            label="Target",
+        )
+        a.legend()
+    plt.tight_layout()
+    plt.savefig(save_directory / f"{filename}.png")
+    plt.close()
+    
+def plot_model_predictions(
+    datasets: dict,
+    model: nn.Module,
+    device,
+    output_dir: Path,
+    batch_size: int = 64,
+) -> float:
+    """
+    Run predictions over test sets and plot.
+    
+    Parameters
+    ----------
+    datasets : dict
+        Dictionary of datasets.
+    model : nn.Module
+        Model to produce predictions.
+    device
+        Processing device.
+    batch_size : int, Optional
+        Optional setting of batch size. Defaults to 64.
+
+    Returns
+    -------
+    float
+        Mean MSE loss over all observations.
+    """
+    test_set = datasets['test']
+    targets, predictions = generate_timesteps(
+        test_set, model, device, batch_size,
+    )
+
+    # make plots directory
+    plot_dir = output_dir / "plots"
+    plot_dir.mkdir(exist_ok = True)
+
+    if targets.shape[1] != predictions.shape[1]:
+        raise ValueError(f"Target {targets.shape} and prediction {predictions.shape}"
+                         "shapes are different in 2nd dimension.")
+    for trajectory_number in range(targets.shape[0]):
+        plot_reconstructed_signal(
+            predictions[trajectory_number, :, :],
+            targets[trajectory_number, :, :],
+            save_directory=plot_dir,
+            filename=f"trajectory_{trajectory_number}"
+        )
 
 def main():
     args = parse_arguments()
@@ -49,6 +159,15 @@ def main():
     trainer = Trainer(config)
 
     split_datasets, history = trainer.train(dataset)
+
+    trainer.save_model(output_dir)
+
+    # plotting
+    plot_model_predictions(
+        datasets=split_datasets, model=trainer.model,
+        device=config["device"], output_dir=output_dir,
+        batch_size=64,
+    )
 
     with open(output_dir / "dataset.pkl", "wb") as f:
         pickle.dump(split_datasets, f)
