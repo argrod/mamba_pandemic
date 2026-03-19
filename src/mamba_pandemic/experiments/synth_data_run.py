@@ -8,8 +8,13 @@ import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 
-from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset
+from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset, SinCosDataset
 from mamba_pandemic.training.train_mamba import MambaTrainer as Trainer
+
+DATASETS = {
+    True: SinCosDataset,
+    False: SyntheticDataset,
+}
 
 def parse_arguments():
     parser = argparse.ArgumentParser("Run Mamba training on synthetic data over specified configuration")
@@ -151,7 +156,8 @@ def main():
     with open(args.config_path, 'r') as f:
         config = yaml.safe_load(f)
 
-    dataset = SyntheticDataset(
+    DATASET_CLASS = DATASETS[config["data"].get("simple", False)]
+    dataset = DATASET_CLASS(
         n_trajectories=config["data"]["n_trajectories"],
         T=config["data"]["n_timesteps"],
     )
