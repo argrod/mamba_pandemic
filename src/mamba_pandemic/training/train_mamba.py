@@ -227,8 +227,8 @@ class MambaTrainer:
             "test": test_ds
         }
 
-        train_loader = DataLoader(train_ds, batch_size=self.config["model"]["batch_size"], shuffle=True)
-        val_loader   = DataLoader(val_ds,   batch_size=self.config["model"]["batch_size"], shuffle=False)
+        train_loader = DataLoader(train_ds, batch_size=self.config["training"]["batch_size"], shuffle=True)
+        val_loader   = DataLoader(val_ds,   batch_size=self.config["training"]["batch_size"], shuffle=False)
 
         # --- training loop ---
         history = []
@@ -246,9 +246,16 @@ class MambaTrainer:
             )
 
         return datasets, history
-# ---------------------------------------------------------------------------
-# Entry point — swap in your real dataset here
-# ---------------------------------------------------------------------------
+
+    def save_model(
+        self,
+        output_directory: Path,
+        filename: str = "mamba_emulator",
+    ):
+        """
+        Save model to desired output directory.
+        """
+        torch.save(self.model.state_dict(), output_directory / f"{filename}.pt")
 
 if __name__ == "__main__":
     # Replace this with your SyntheticEpiDataset
