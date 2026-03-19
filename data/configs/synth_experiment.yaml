@@ -6,7 +6,7 @@ data:
     n_compartments: 4
     n_params: 3
     n_trajectories: 200
-    n_timesteps: 2000
+    n_timesteps: 100
     x0: 
         - 15
         - 7.5
@@ -20,6 +20,7 @@ data:
         - 1.5
         - 0.8
         - 3.1
+    simple: false
 model:
     d_model: 64
     n_layers: 4
