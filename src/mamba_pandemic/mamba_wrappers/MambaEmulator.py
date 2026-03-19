@@ -67,7 +67,6 @@ class MambaEmulator(nn.Module):
         
         # mamba #
         # ----- #
-        
         self.layers = nn.ModuleList([
             Mamba(
                 d_model=d_model,
@@ -180,7 +179,7 @@ class MambaEmulator(nn.Module):
 
         # Allocate cache for the full sequence length
         inference_params = InferenceParams(
-            max_seqlen=T_seed + n_steps,
+            max_seqlen=T_s + n_steps,
             max_batch_size=B,
         )
 
