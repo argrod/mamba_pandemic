@@ -236,7 +236,7 @@ class SinCosDataset(Dataset):
         if not isinstance(theta_high, torch.Tensor):
             theta_high = torch.tensor(theta_high)
         if x0 is None:
-            x0 = torch.zeros(4)
+            self.x0 = torch.zeros(3)
 
         torch.manual_seed(seed)
 
@@ -252,6 +252,88 @@ class SinCosDataset(Dataset):
             generate_trajectory(self.thetas[idx], x0, T, simple=True)
             for idx in range(self.n_trajectories)
         ])
+
+    def __len__(self) -> int:
+        return len(self.trajectories)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Returns:
+            counts : (T, C)
+            theta  : (s,)
+        """
+        return self.trajectories[idx], self.thetas[idx]\
+
+class SingleTrajectory(Dataset):
+    """
+    Dataset of synthetic trajectories generated from randomly sampled theta.
+    
+    Parameters
+    ----------
+    n_trajectories : int
+        Number of trajectories to generate.
+    T : int
+        Number of timesteps per trajectory.
+    theta_low, theta_high : float, Optional.
+        Bounds in which to sample theta. Defaults to [0.1, 3.14].
+    x0 : torch.Tensor | None, Optional
+        Initial state, or zeros if None.
+    seed : int
+        Random seed.
+    """
+
+    def __init__(
+        self,
+        n_trajectories: int,
+        T: int,
+        theta_low: torch.Tensor | None = None,
+        theta_high: torch.Tensor | None = None,
+        x0: torch.Tensor | None = None,
+        seed: int = 42,
+    ):
+        super().__init__()
+
+        self.n_trajectories = n_trajectories
+        self.T = T
+
+        if theta_low is None:
+            theta_low  = 0.1
+        if theta_high is None:
+            theta_high = 3.14
+        if x0 is None:
+            x0 = torch.zeros(1)
+        self.T = T
+        if x0 is None:
+            self.x0 = torch.zeros(1)
+
+        torch.manual_seed(seed)
+
+        # sample theta uniformly across param spaces
+        self.thetas = (
+            torch.rand(n_trajectories, len(theta_low))
+            * (theta_high - theta_low)
+            + theta_low
+        )
+
+        # init trajectories
+        self.trajectories = torch.stack([
+            self.generate_trajectory(self.thetas[idx], x0)
+            for idx in range(self.n_trajectories)
+        ])
+
+    def generate_trajectory(
+        self,
+        theta,
+        x0,
+    ):
+        steps = [x0]
+        x = x0.clone()
+
+        t_f = torch.tensor(self.T, dtype=torch.float32)
+        for t in self.thetas:
+            steps.append(torch.sin(t * t_f))
+        
+        return torch.stack(steps, dim=0)
 
     def __len__(self) -> int:
         return len(self.trajectories)
