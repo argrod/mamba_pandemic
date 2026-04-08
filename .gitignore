@@ -208,3 +208,4 @@ __marimo__/
 
 # job results
 runs/
+SLURM_jobs/
