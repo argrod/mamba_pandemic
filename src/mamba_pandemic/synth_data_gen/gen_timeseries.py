@@ -100,7 +100,7 @@ def generate_trajectory(
 
     Parameters
     ----------
-    # theta : /torch.Tensor
+    theta : /torch.Tensor
         Parameter vector, shape [s,].
     x0 : torch.Tensor
         Initial channel values, shape [C,].
@@ -158,13 +158,13 @@ class SyntheticDataset(Dataset):
         self.T = T
 
         if theta_low is None:
-            theta_low  = torch.tensor([0.5, 0.1, 0.0])
+            theta_low  = torch.tensor([0.5, 0.1, 0.0]).reshape(1, -1)
         if theta_high is None:
-            theta_high = torch.tensor([2.0, 1.0, 3.14])
+            theta_high = torch.tensor([2.0, 1.0, 3.14]).reshape(1, -1)
         if not isinstance(theta_low, torch.Tensor):
-            theta_low = torch.tensor(theta_low)
+            theta_low = torch.tensor(theta_low).reshape(1, -1)
         if not isinstance(theta_high, torch.Tensor):
-            theta_high = torch.tensor(theta_high)
+            theta_high = torch.tensor(theta_high).reshape(1, -1)
         if x0 is None:
             x0 = torch.zeros(4)
 
@@ -228,13 +228,13 @@ class SinCosDataset(Dataset):
         self.T = T
 
         if theta_low is None:
-            theta_low  = torch.tensor([0.5, 0.1, 0.0])
+            theta_low  = torch.tensor([0.5, 0.1, 0.0]).reshape(1, -1)
         if theta_high is None:
-            theta_high = torch.tensor([2.0, 1.0, 3.14])
+            theta_high = torch.tensor([2.0, 1.0, 3.14]).reshape(1, -1)
         if not isinstance(theta_low, torch.Tensor):
-            theta_low = torch.tensor(theta_low)
+            theta_low = torch.tensor(theta_low).reshape(1, -1)
         if not isinstance(theta_high, torch.Tensor):
-            theta_high = torch.tensor(theta_high)
+            theta_high = torch.tensor(theta_high).reshape(1, -1)
         if x0 is None:
             self.x0 = torch.zeros(3)
 
@@ -297,43 +297,32 @@ class SingleTrajectory(Dataset):
         self.T = T
 
         if theta_low is None:
-            theta_low  = 0.1
+            theta_low  = torch.tensor([0.1]).reshape(1, -1)
         if theta_high is None:
-            theta_high = 3.14
+            theta_high = torch.tensor([3.14]).reshape(1, -1)
+        if not isinstance(theta_low, torch.Tensor):
+            theta_low = torch.tensor(theta_low).reshape(1, -1)
+        if not isinstance(theta_high, torch.Tensor):
+            theta_high = torch.tensor(theta_high).reshape(1, -1)
         if x0 is None:
-            x0 = torch.zeros(1)
+            self.x0 = [0]
         self.T = T
-        if x0 is None:
-            self.x0 = torch.zeros(1)
+        self.n_trajectories = n_trajectories
 
         torch.manual_seed(seed)
 
         # sample theta uniformly across param spaces
         self.thetas = (
-            torch.rand(n_trajectories, len(theta_low))
+            torch.rand(self.n_trajectories, len(theta_low))
             * (theta_high - theta_low)
             + theta_low
         )
 
         # init trajectories
         self.trajectories = torch.stack([
-            self.generate_trajectory(self.thetas[idx], x0)
-            for idx in range(self.n_trajectories)
-        ])
-
-    def generate_trajectory(
-        self,
-        theta,
-        x0,
-    ):
-        steps = [x0]
-        x = x0.clone()
-
-        t_f = torch.tensor(self.T, dtype=torch.float32)
-        for t in self.thetas:
-            steps.append(torch.sin(t * t_f))
-        
-        return torch.stack(steps, dim=0)
+            torch.sin(torch.arange(self.T)) * theta
+            for theta in self.thetas
+        ]).reshape(self.n_trajectories, self.T, 1)
 
     def __len__(self) -> int:
         return len(self.trajectories)
