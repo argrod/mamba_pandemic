@@ -8,12 +8,13 @@ import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 
-from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset, SinCosDataset
+from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset, SinCosDataset, SingleTrajectory
 from mamba_pandemic.training.train_mamba import MambaTrainer as Trainer
 
 DATASETS = {
-    True: SinCosDataset,
-    False: SyntheticDataset,
+    "sincos": SinCosDataset,
+    "synth": SyntheticDataset,
+    "single": SingleTrajectory,
 }
 
 def parse_arguments():
@@ -74,23 +75,43 @@ def plot_reconstructed_signal(
     filename: str,
 ):
     colours = {"prediction": "seagreen", "target": "orangered"}
-    fig, ax = plt.subplots(4,1,figsize=(8,11))
+    if prediction.ndim == 1:
+        prediction = prediction.reshape(-1, 1)
+    if target.ndim == 1:
+        target = target.reshape(-1, 1)
+    n_channels = prediction.shape[1]
+    fig, ax = plt.subplots(n_channels,1,figsize=(8,11))
     
     print(prediction.shape)
-    for idx, a in enumerate(ax.flatten()):
-        a.plot(
-            prediction[:, idx],
+    if n_channels > 1:
+        for idx, a in enumerate(ax.flatten()):
+            a.plot(
+                prediction[:, idx],
+                alpha=0.7,
+                c=colours["prediction"],
+                label="Predicted",
+            )
+            a.plot(
+                target[:, idx],
+                alpha=0.7,
+                c=colours["target"],
+                label="Target",
+            )
+        a.legend()
+    else:
+        ax.plot(
+            prediction,
             alpha=0.7,
             c=colours["prediction"],
-            label="Predicted",
+                label="Predicted",
         )
-        a.plot(
-            target[:, idx],
+        ax.plot(
+            target,
             alpha=0.7,
             c=colours["target"],
             label="Target",
         )
-        a.legend()
+        ax.legend()
     plt.tight_layout()
     plt.savefig(save_directory / f"{filename}.png")
     plt.close()
@@ -156,10 +177,12 @@ def main():
     with open(args.config_path, 'r') as f:
         config = yaml.safe_load(f)
 
-    DATASET_CLASS = DATASETS[config["data"].get("simple", False)]
+    DATASET_CLASS = DATASETS[config["data"].get("dataset_type").lower()]
     dataset = DATASET_CLASS(
         n_trajectories=config["data"]["n_trajectories"],
         T=config["data"]["n_timesteps"],
+        theta_low=config["data"].get("theta_low", None),
+        theta_high=config["data"].get("theta_high", None),
     )
 
     trainer = Trainer(config)
