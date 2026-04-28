@@ -11,6 +11,7 @@ dependencies = [
     "matplotlib>=3.10.7",
     "pre-commit>=4.5.1",
     "mamba-ssm>=2.3.0; sys_platform == 'linux'",
+    "pyplot-prettify",
 ]
 name = "mamba_pandemic"
 requires-python = ">=3.12,<3.13"
@@ -27,3 +28,6 @@ packages = ["src/mamba_pandemic"]
 
 [tool.uv]
 package = true
+
+[tool.uv.sources]
+pyplot-prettify = { git = "https://github.com/argrod/pyplot-prettify.git" }
