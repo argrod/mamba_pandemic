@@ -1,15 +1,17 @@
 import pickle
 import yaml
 import argparse
-import uuid
 import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 
-from mamba_pandemic.synth_data_gen.gen_timeseries import SyntheticDataset, SinCosDataset, SingleTrajectory
+from mamba_pandemic.synth_data_gen.gen_timeseries import (
+    SyntheticDataset, SinCosDataset, SingleTrajectory,
+)
 from mamba_pandemic.training.train_mamba import MambaTrainer as Trainer
+from mamba_pandemic.diagnostics.training_diagnostics import plot_prediction_suite
 
 DATASETS = {
     "sincos": SinCosDataset,
@@ -24,12 +26,6 @@ def parse_arguments():
         type=Path,
         required=True,
         help="Path to experiment configuration YAML."
-    )
-    parser.add_argument(
-        "--experiment-dir",
-        type=Path,
-        required=True,
-        help="Path to experiment output."
     )
     args = parser.parse_args()
 
@@ -152,8 +148,10 @@ def plot_model_predictions(
     plot_dir.mkdir(exist_ok = True)
 
     if targets.shape[1] != predictions.shape[1]:
-        raise ValueError(f"Target {targets.shape} and prediction {predictions.shape}"
-                         "shapes are different in 2nd dimension.")
+        raise ValueError(
+            f"Target {targets.shape} and prediction {predictions.shape}"
+            "shapes are different in 2nd dimension."
+        )
     for trajectory_number in range(targets.shape[0]):
         plot_reconstructed_signal(
             predictions[trajectory_number, :, :],
@@ -164,15 +162,6 @@ def plot_model_predictions(
 
 def main():
     args = parse_arguments()
-
-    # run experiment directory setup
-    args.experiment_dir.mkdir(exist_ok=True, parents=True)
-
-    # create unique run name
-    run_name = uuid.uuid4()
-    output_dir = args.experiment_dir / str(run_name)
-    output_dir.mkdir()
-    print(f"Saving experiment output to {output_dir}")
 
     with open(args.config_path, 'r') as f:
         config = yaml.safe_load(f)
@@ -189,20 +178,26 @@ def main():
 
     split_datasets, history = trainer.train(dataset)
 
-    trainer.save_model(output_dir)
+    trainer.save_model()
 
     # plotting
+    plot_prediction_suite(
+        model=trainer.model,
+        dataset=split_datasets["test"],
+        output_dir=trainer.experiment_dir / "diagnostics",
+        device=config["device"],
+    )
     plot_model_predictions(
         datasets=split_datasets, model=trainer.model,
-        device=config["device"], output_dir=output_dir,
+        device=config["device"], output_dir=trainer.experiment_dir,
         batch_size=64,
     )
 
-    with open(output_dir / "dataset.pkl", "wb") as f:
+    with open(trainer.experiment_dir / "dataset.pkl", "wb") as f:
         pickle.dump(split_datasets, f)
-    with open(output_dir / "experiment_config.yaml", "w") as f:
+    with open(trainer.experiment_dir / "experiment_config.yaml", "w") as f:
         yaml.safe_dump(config, f, default_flow_style=False)
-    with open(output_dir / "training_history.yaml", "w") as f:
+    with open(trainer.experiment_dir / "training_history.yaml", "w") as f:
         yaml.safe_dump(history, f, default_flow_style=False)
 
 if __name__ == "__main__":
