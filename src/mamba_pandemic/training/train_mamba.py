@@ -196,7 +196,7 @@ class MambaTrainer:
         self.device = torch.device(self.config["device"])
         self.run_name = uudi4()
         self.experiment_dir = PACKAGE_ROOT / (
-            f"runs/{self.config["experiment_dir"]}/{self.run_name}"
+            f"runs/{self.config["experiment_name"]}/{self.run_name}"
         )
         self.experiment_dir.mkdir(parents=True, exist_ok=True)
         print(f"Experiment save location: {self.experiment_dir}")
