@@ -14,10 +14,13 @@ import yaml
 import argparse
 import torch
 import torch.nn as nn
+from uuid import uudi4
 from pathlib import Path
 from torch.utils.data import DataLoader, Dataset, random_split
 
+from mamba_pandemic import PACKAGE_ROOT
 from mamba_pandemic.mamba_wrappers.MambaEmulator import MambaEmulator
+from mamba_pandemic.diagnostics.training_diagnostics import TrainingDiagnostics
 
 DEFAULT_CONFIG = {
     "data": {
@@ -191,6 +194,16 @@ class MambaTrainer:
     ):
         self.config = config
         self.device = torch.device(self.config["device"])
+        self.run_name = uudi4()
+        self.experiment_dir = PACKAGE_ROOT / (
+            f"runs/{self.config["experiment_name"]}/{self.run_name}"
+        )
+        self.experiment_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Experiment save location: {self.experiment_dir}")
+        self.diag = TrainingDiagnostics(
+            output_dir=self.experiment_dir / "diagnostics",
+            compartment_names=self.config["compartment_names"],
+        )
         
         # --- model ---
         self.model = MambaEmulator(
@@ -238,13 +251,18 @@ class MambaTrainer:
             self.scheduler.step()
 
             history.append({"epoch": epoch, "train": tr, "val": vl})
+            self.diag.record_epoch(
+                epoch=epoch, train_loss=tr['loss'], val_loss=vl['loss'],
+                model=self.model, val_dataset=val_ds, device=self.device,
+            )
 
             print(
-                f"Epoch {epoch:3d}/{self.config["training"]["n_epochs"]} | "
+                f"Epoch {epoch:3d}/{self.config['training']["n_epochs"]} | "
                 f"train loss {tr['loss']:.4f} "
                 f"val loss {vl['loss']:.4f} "
             )
 
+        self.diag.save_all()
         return datasets, history
 
     def save_model(
