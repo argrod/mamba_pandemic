@@ -205,7 +205,7 @@ class MambaTrainer:
             compartment_names=self.config["compartment_names"],
         )
         
-        # --- model ---
+        # model
         self.model = MambaEmulator(
             n_compartments=self.config["data"]["n_compartments"],
             n_params=self.config["data"]["n_params"],
