@@ -7,6 +7,7 @@ Authors: Aran Garrod <aran.garrod@stfc.ac.uk>
 """
 import torch
 from torch.utils.data import Dataset
+from pathlib import Path
 
 def step(
     x: torch.Tensor,
@@ -237,6 +238,8 @@ class SinCosDataset(Dataset):
             theta_high = torch.tensor(theta_high).reshape(1, -1)
         if x0 is None:
             self.x0 = torch.zeros(3)
+        else:
+            self.x0 = torch.tensor(x0)
 
         torch.manual_seed(seed)
 
@@ -334,3 +337,53 @@ class SingleTrajectory(Dataset):
             theta  : (s,)
         """
         return self.trajectories[idx], self.thetas[idx]
+
+class TrajectoryTransform:
+    """
+    Apply log1p followed by standardisation to trajectory datasets.
+
+    Parameters
+    ----------
+    mu, sigma : torch.Tensor
+        Per-compartment mean and standard deviation of log counts.
+    eps : float, optional
+        Small constant to avoid division by zero.
+    """
+    def __init__(
+        self,
+        mu: torch.Tensor,
+        sigma: torch.Tensor,
+        eps: float = 1e-6,
+    ):
+        self.mu = mu
+        self.sigma = sigma
+        self.eps = eps
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Normalise a count tensor.
+        """
+        return (torch.log1p(x) - self.mu) / (self.sigma + self.eps)
+
+    def inverse(
+        self,
+        x_norm: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Denormalise back to original count scale.
+        """
+        return torch.expm1(x_norm * (self.sigma + self.eps) + self.mu)
+
+    def save(
+        self,
+        path: Path,
+    ) -> None:
+        """
+        Save transform statistics.
+        """
+        torch.save({"mu": self.mu, "sigma": self.sigma, "eps": self.eps}, path)
+
+    @classmethod
+    def load(cls, path: Path) -> "TrajectoryTransform":
+        data = torch.load(path)
+        return cls(mu=data["mu"], sigma=data["sigam"], eps=data["eps"])
