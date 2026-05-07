@@ -7,8 +7,8 @@ data:
     compartment_names:
         - "sin_wave"
     n_params: 1
-    n_trajectories: 500
-    n_timesteps: 100
+    n_trajectories: 250
+    n_timesteps: 50
     x0: 
         - 0
     theta_low:
@@ -17,14 +17,15 @@ data:
         - 3.1
     dataset_type: "single"
 model:
-    d_model: 64
-    n_layers: 4
-    d_state: 16
-    d_conv: 4
+    d_model: 16
+    n_layers: 2
+    d_state: 8
+    d_conv: 2
     expand: 2
+    constrain_positive: false
 training:
     batch_size: 16
-    n_epochs: 500
-    lr: 1.e-2
+    n_epochs: 100
+    lr: 1.e-3
 experiment_name:
-    "single_sin_experiment"
+    "single_sin_experiment_unconstrained"

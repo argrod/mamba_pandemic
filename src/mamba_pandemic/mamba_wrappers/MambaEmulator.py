@@ -46,12 +46,14 @@ class MambaEmulator(nn.Module):
         d_state: int = 16,
         d_conv: int = 4,
         expand: int = 2,
+        constrain_positive: bool = True,
     ):
         super().__init__()
 
         self.n_compartments = n_compartments
         self.n_params = n_params
         self.d_model = d_model
+        self.constrain_positive = constrain_positive
 
         # input projection
         # project observed compartment counts into d_model space to go into
@@ -78,12 +80,14 @@ class MambaEmulator(nn.Module):
 
         # output projection
         # map hidden state at each timestep back to compartment space
-        self.output_proj = nn.Sequential(
-            nn.Linear(d_model, d_model),
-            nn.GELU(),
-            nn.Linear(d_model, self.n_compartments),
-            nn.Softplus(), # ensure non-negative
-        )
+        output_layers = [nn.Linear(d_model, self.n_compartments)]
+        if self.constrain_positive:
+            # TODO: temporary fix for testing on sine waves
+            output_layers.insert(0, nn.GELU())
+            output_layers.insert(0, nn.Linear(d_model, d_model))
+            output_layers.append(nn.Softplus()) # ensure non-negative
+            print("Adding Softplus layer")
+        self.output_proj = nn.Sequential(*output_layers)
 
     def _run_backbone(
         self,
@@ -169,7 +173,7 @@ class MambaEmulator(nn.Module):
             Predicted count trajectory.
         """
         B = theta.shape[0]
-        T_s = x0.shape[0]
+        T_s = x0.shape[1]
         device = theta.device
         h_theta = self.theta_proj(theta).unsqueeze(1) # [B,1,d_model]
 
