@@ -58,12 +58,12 @@ def _apply_style(fig: plt.Figure, axes):
         ax.grid(True, color=STYLE["grid"], linewidth=0.5, alpha=0.6)
 
 
-def _legend(ax, **kwargs):
+def _legend(ax, fontsize: int = 8, **kwargs):
     leg = ax.legend(
         facecolor=STYLE["panel"],
         edgecolor=STYLE["grid"],
         labelcolor=STYLE["text"],
-        fontsize=8,
+        fontsize=fontsize,
         **kwargs,
     )
     return leg
