@@ -167,11 +167,15 @@ def main():
         config = yaml.safe_load(f)
 
     DATASET_CLASS = DATASETS[config["data"].get("dataset_type").lower()]
+    x0 = config["data"].get("x0", None)
+    if x0 is not None:
+        x0 = torch.tensor(x0)
     dataset = DATASET_CLASS(
         n_trajectories=config["data"]["n_trajectories"],
         T=config["data"]["n_timesteps"],
         theta_low=config["data"].get("theta_low", None),
         theta_high=config["data"].get("theta_high", None),
+        x0=x0,
     )
 
     trainer = Trainer(config)
@@ -179,6 +183,10 @@ def main():
     split_datasets, history = trainer.train(dataset)
 
     trainer.save_model()
+
+    # save diagnostics
+    with open(trainer.experiment_dir / "diagnostics.pkl", "wb") as f:
+        pickle.dump(trainer.diag, f)
 
     # plotting
     plot_prediction_suite(
