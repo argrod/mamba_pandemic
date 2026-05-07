@@ -53,20 +53,17 @@ class MambaEmulator(nn.Module):
         self.n_params = n_params
         self.d_model = d_model
 
-        # input projection #
-        # ---------------- #
+        # input projection
         # project observed compartment counts into d_model space to go into
         # Mamba layers
         self.input_proj = nn.Linear(self.n_compartments, self.d_model)
 
-        # theta projection #
-        # ---------------- #
+        # theta projection
         # project parameter vector of pandemic model inputs to same d_model
         # space to add theta to each timestep as conditioning signal
         self.theta_proj = nn.Linear(self.n_params, self.d_model)
         
-        # mamba #
-        # ----- #
+        # mamba
         self.layers = nn.ModuleList([
             Mamba(
                 d_model=d_model,
@@ -79,8 +76,7 @@ class MambaEmulator(nn.Module):
         ])
         self.norm = nn.LayerNorm(d_model)
 
-        # output projection #
-        # ----------------- #
+        # output projection
         # map hidden state at each timestep back to compartment space
         self.output_proj = nn.Sequential(
             nn.Linear(d_model, d_model),
