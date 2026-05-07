@@ -14,13 +14,16 @@ import yaml
 import argparse
 import torch
 import torch.nn as nn
-from uuid import uudi4
+from uuid import uuid4
 from pathlib import Path
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch.utils.data import (
+    DataLoader, Dataset, random_split, Subset,
+)
 
 from mamba_pandemic import PACKAGE_ROOT
 from mamba_pandemic.mamba_wrappers.MambaEmulator import MambaEmulator
 from mamba_pandemic.diagnostics.training_diagnostics import TrainingDiagnostics
+from mamba_pandemic.synth_data_gen.gen_timeseries import TrajectoryTransform
 
 DEFAULT_CONFIG = {
     "data": {
@@ -65,10 +68,7 @@ def load_config(config_path: Path):
 
     return config
 
-# ---------------------------------------------------------------------------
 # Loss
-# ---------------------------------------------------------------------------
-
 
 def forecast_loss(
     forecast: torch.Tensor,
@@ -80,11 +80,52 @@ def forecast_loss(
     l_fore = nn.functional.mse_loss(forecast, future)
     return l_fore
 
-# ---------------------------------------------------------------------------
-# Training / validation steps
-# ---------------------------------------------------------------------------
+# Input scaling
 
-def train_epoch(model, loader, optimiser, device):
+def compute_norm_stats(
+    train_set: Subset,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Calculate per-compartment mean and std of log1p(counts). Calculated over
+    Subset without loading all into memory at once.
+
+    Parameters
+    ----------
+    train_set : Subset
+        Training subset of data.
+
+    Returns
+    -------
+    mu : torch.Tensor
+        Training subset mean count per compartment.
+    sigma : torch.Tensor
+        Training subset standard deviation per compartment.
+    """
+    n_compartments = train_set.dataset[0][0].shape[-1]
+    running_sum = torch.zeros(n_compartments)
+    running_sq_sum = torch.zeros(n_compartments)
+    n_steps_total = 0
+
+    for idx in train_set.indices:
+        counts = train_set.dataset[idx][0]
+        log_counts = torch.log1p(counts)
+        running_sum += log_counts.sum(dim=0)
+        running_sq_sum += (log_counts ** 2).sum(dim=0)
+        n_steps_total += counts.shape[0]
+
+    mu = running_sum / n_steps_total
+    sigma = ((running_sq_sum / n_steps_total) - mu ** 2).sqrt()
+    return mu, sigma
+
+# Training / validation steps
+
+def train_epoch(
+    model,
+    loader: DataLoader,
+    optimiser,
+    device = "cuda",
+    transform : TrajectoryTransform | None = None,
+):
     model.train()
     totals = dict(loss=0.)
 
@@ -126,9 +167,7 @@ def val_epoch(model, loader, device):
     n = len(loader)
     return {k: v / n for k, v in totals.items()}
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+# manual training script
 
 def train(dataset, config: dict = DEFAULT_CONFIG):
     torch.manual_seed(config["seed"])
@@ -139,6 +178,7 @@ def train(dataset, config: dict = DEFAULT_CONFIG):
     n_test = int(len(dataset) * config["test_fraction"])
     n_train = len(dataset) - n_val - n_test
     train_ds, val_ds, test_ds = random_split(dataset, [n_train, n_val, n_test])
+    # TODO: add standardisation
 
     train_loader = DataLoader(train_ds, batch_size=config["batch_size"], shuffle=True)
     val_loader   = DataLoader(val_ds,   batch_size=config["batch_size"], shuffle=False)
@@ -194,15 +234,21 @@ class MambaTrainer:
     ):
         self.config = config
         self.device = torch.device(self.config["device"])
-        self.run_name = uudi4()
+        self.run_name = uuid4()
+        self.transform = self.config["data"].get("transform", None)
         self.experiment_dir = PACKAGE_ROOT / (
             f"runs/{self.config["experiment_name"]}/{self.run_name}"
         )
         self.experiment_dir.mkdir(parents=True, exist_ok=True)
         print(f"Experiment save location: {self.experiment_dir}")
+        compartment_names = self.config["data"].get("compartment_names", None)
+        if compartment_names is None:
+            compartment_names = [
+                f"channel_{x}" for x in range(self.config["data"]["n_compartments"])
+            ]
         self.diag = TrainingDiagnostics(
             output_dir=self.experiment_dir / "diagnostics",
-            compartment_names=self.config["compartment_names"],
+            compartment_names=self.config["data"]["compartment_names"],
         )
         
         # --- model ---
@@ -214,6 +260,7 @@ class MambaTrainer:
             d_state=self.config["model"]["d_state"],
             d_conv=self.config["model"]["d_conv"],
             expand=self.config["model"]["expand"],
+            constrain_positive=self.config["model"].get("constrain_positive", True),
         ).to(self.device)
 
         print(f"Model parameters: {sum(p.numel() for p in self.model.parameters()):,}")
@@ -223,21 +270,81 @@ class MambaTrainer:
             self.optimiser, T_max=self.config["training"]["n_epochs"]
         )
 
+    def train_epoch(
+        self,
+        loader: DataLoader,
+    ):
+        self.model.train()
+        totals = dict(loss=0.)
+
+        for counts, theta in loader:
+            if self.transform is not None:
+                counts_norm = self.transform(counts)
+            else:
+                counts_norm = counts
+            counts_norm = counts_norm.to(self.device)   # (B, T, C)
+            theta  = theta.to(self.device)    # (B, n_params)
+            counts_past = counts_norm[:, :-1, :]
+            counts_future = counts_norm[:, 1:, :]
+
+            self.optimiser.zero_grad()
+            forecast = self.model(theta, counts_past)
+
+            loss = forecast_loss(forecast, counts_future)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            self.optimiser.step()
+
+            totals["loss"] += loss.item()
+
+        n = len(loader)
+        return {k: v / n for k, v in totals.items()}
+
+
+    @torch.no_grad()
+    def val_epoch(
+        self,
+        loader: DataLoader,
+    ):
+        self.model.eval()
+        totals = dict(loss=0.)
+
+        for counts, theta in loader:
+            if self.transform is not None:
+                counts_norm = self.transform(counts)
+            else:
+                counts_norm = counts
+            counts_norm = counts_norm.to(self.device)
+            theta  = theta.to(self.device)
+            counts_past = counts_norm[:, :-1, :]
+            counts_future = counts_norm[:, 1:, :]
+
+            forecast = self.model(theta, counts_past)
+            loss = forecast_loss(forecast, counts_future)
+
+            totals["loss"] += loss.item()
+
+        n = len(loader)
+        return {k: v / n for k, v in totals.items()}
+
     def train(
         self,
         dataset: Dataset,
     ) -> tuple[dict, dict]:
         torch.manual_seed(self.config["seed"])
 
-        # --- split dataset ---
-        n_val   = int(len(dataset) * self.config['data']["val_fraction"])
+        # split dataset
+        n_val = int(len(dataset) * self.config['data']["val_fraction"])
         n_test = int(len(dataset) * self.config["data"]["test_fraction"])
         n_train = len(dataset) - n_val - n_test
         train_ds, val_ds, test_ds = random_split(dataset, [n_train, n_val, n_test])
+        if self.transform is not None:
+            self.mu, self.sigma = compute_norm_stats(train_ds)
+            self.transform = TrajectoryTransform(self.mu, self.sigma)
         datasets = {
             "train": train_ds,
             "val": val_ds,
-            "test": test_ds
+            "test": test_ds,
         }
 
         train_loader = DataLoader(train_ds, batch_size=self.config["training"]["batch_size"], shuffle=True)
@@ -246,8 +353,8 @@ class MambaTrainer:
         # --- training loop ---
         history = []
         for epoch in range(1, self.config["training"]["n_epochs"] + 1):
-            tr = train_epoch(self.model, train_loader, self.optimiser, self.device)
-            vl = val_epoch(self.model, val_loader, self.device)
+            tr = self.train_epoch(train_loader)
+            vl = self.val_epoch(val_loader)
             self.scheduler.step()
 
             history.append({"epoch": epoch, "train": tr, "val": vl})
@@ -257,7 +364,7 @@ class MambaTrainer:
             )
 
             print(
-                f"Epoch {epoch:3d}/{self.config['training']["n_epochs"]} | "
+                f"Epoch {epoch:3d}/{self.config['training']['n_epochs']} | "
                 f"train loss {tr['loss']:.4f} "
                 f"val loss {vl['loss']:.4f} "
             )
@@ -267,13 +374,19 @@ class MambaTrainer:
 
     def save_model(
         self,
-        output_directory: Path,
         filename: str = "mamba_emulator",
     ):
         """
         Save model to desired output directory.
         """
-        torch.save(self.model.state_dict(), output_directory / f"{filename}.pt")
+        torch.save(
+            {
+                "model_state": self.model.state_dict(),
+                # "norm_mu": self.mu,
+                # "norm_sigma": self.sigma,
+            },
+            self.experiment_dir / f"{filename}.pt",
+        )
 
 if __name__ == "__main__":
     # Replace this with your SyntheticEpiDataset
