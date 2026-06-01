@@ -258,6 +258,8 @@ class MambaTrainer:
             n_compartments=self.config["data"]["n_compartments"],
             n_params=self.config["data"]["n_params"],
             n_outputs=self.config["data"].get("n_outputs", self.config["data"]["n_compartments"]),
+            n_input_steps=self.config["model"].get("n_input_steps", 1),
+            n_output_steps=self.config["model"].get("n_output_steps", 1),
             d_model=self.config["model"]["d_model"],
             n_layers=self.config["model"]["n_layers"],
             d_state=self.config["model"]["d_state"],
@@ -402,27 +404,28 @@ class SIRDMambaTrainer(MambaTrainer):
     config : dict
         Configuration for Mamba training.
     """
+    def __init__(
+        self,
+        n_output_steps: int = 1,
+    ):
+        super().__init__()
+        self.n_output_steps = n_output_steps
+
     def train_epoch(
         self,
         loader: DataLoader,
     ) -> dict[str, float]:
         self.model.train()
         totals = dict(loss=0.)
-        n_steps = self.config["training"].get("n_steps", 1)
 
-        for counts, descriptor in loader:
-            counts = counts.to(self.device)
-            descriptor = descriptor.to(self.device)
-            x0 = counts[:, :1, :]
-            target = descriptor[:, 1:n_steps+1, :]
+        for counts_past, descriptor_future in loader:
+            counts_past = counts_past.to(self.device) # [batch_size, input_len, n_compartments]
+            descriptor_future = descriptor_future.to(self.device) # [batch_size, output_steps, n_descriptors]
 
             self.optimiser.zero_grad()
-            if n_steps > 1:
-                predictions = self.model.rollout(x0, n_steps)
-            else:
-                predictions = self.model(x=x0, theta=None)
+            forecast = self.model(counts_past, descriptor_future)
 
-            loss = forecast_loss(predictions, target)
+            loss = forecast_loss(forecast, theta=None)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
             self.optimiser.step()
@@ -440,20 +443,15 @@ class SIRDMambaTrainer(MambaTrainer):
     ):
         self.model.eval()
         totals = dict(loss=0.)
-        n_steps = self.config["training"].get("n_steps", 1)
+        # n_steps = self.config["training"].get("n_steps", 1)
 
-        for counts, descriptor in loader:
-            counts = counts.to(self.device)
-            descriptor = descriptor.to(self.device)
-            x0 = counts[:, :1, :]
-            target = descriptor[:, 1:n_steps+1, :]
+        for counts_past, descriptor_future in loader:
+            counts_past = counts_past.to(self.device)
+            descriptor_future = descriptor_future.to(self.device)
 
-            if n_steps > 1:
-                predictions = self.model.rollout(x0, n_steps)
-            else:
-                predictions = self.model(x=counts_past, theta=None)
+            forecast = self.model(counts_past, theta=None)
 
-            loss = forecast_loss(predictions, target)
+            loss = forecast_loss(forecast, descriptor_future)
 
             totals["loss"] += loss.item()
 
