@@ -489,7 +489,7 @@ def _make_subplots(n_compartments: int, figsize_per_panel: tuple[float] = (5.5, 
         return fig, [ax]
 
     n_cols = min(n_compartments, 2)
-    n_rows = (n_compartments + n_rows - 1) // n_cols
+    n_rows = (n_compartments + n_cols - 1) // n_cols
     fig, axes = plt.subplots(
         n_rows, n_cols,
         figsize=(figsize_per_panel[0] * n_cols, figsize_per_panel[1] * n_rows)
