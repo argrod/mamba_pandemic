@@ -6,8 +6,8 @@ Assumes a PyTorch Dataset that returns:
     theta  : (n_params,)  — ground-truth parameters
     future : (k, C)       — ground-truth future counts for forecasting target
 
-Usage:
-    python train.py
+Authors: Aran Garrod <aran.garrod@stfc.ac.uk>
+Date last modified: Jun 2026
 """
 
 import yaml
@@ -222,7 +222,7 @@ def train(dataset, config: dict = DEFAULT_CONFIG):
 class MambaTrainer:
     """
     Trainer class for training Mamba-based models.
-    
+
     Parameters
     ----------
     config : dict
@@ -246,21 +246,24 @@ class MambaTrainer:
             compartment_names = [
                 f"channel_{x}" for x in range(self.config["data"]["n_compartments"])
             ]
-        self.diag = TrainingDiagnostics(
-            output_dir=self.experiment_dir / "diagnostics",
-            compartment_names=self.config["data"]["compartment_names"],
-        )
+        if self.config["training"].get("diagnostics", False):
+            self.diag = TrainingDiagnostics(
+                output_dir=self.experiment_dir / "diagnostics",
+                compartment_names=self.config["data"]["compartment_names"],
+            )
+        else: self.diag = None
         
         # model
         self.model = MambaEmulator(
             n_compartments=self.config["data"]["n_compartments"],
             n_params=self.config["data"]["n_params"],
+            n_outputs=self.config["data"].get("n_outputs", self.config["data"]["n_compartments"]),
             d_model=self.config["model"]["d_model"],
             n_layers=self.config["model"]["n_layers"],
             d_state=self.config["model"]["d_state"],
             d_conv=self.config["model"]["d_conv"],
             expand=self.config["model"]["expand"],
-            constrain_positive=self.config["model"].get("constrain_positive", True),
+            constrain_positive=self.config["model"].get("constrain_positive", False),
         ).to(self.device)
 
         print(f"Model parameters: {sum(p.numel() for p in self.model.parameters()):,}")
@@ -283,12 +286,12 @@ class MambaTrainer:
             else:
                 counts_norm = counts
             counts_norm = counts_norm.to(self.device)   # (B, T, C)
-            theta  = theta.to(self.device)    # (B, n_params)
-            counts_past = counts_norm[:, :-1, :]
+            theta = theta.to(self.device)    # (B, n_params)
+            counts_past = counts_norm[:, :1, :]
             counts_future = counts_norm[:, 1:, :]
 
             self.optimiser.zero_grad()
-            forecast = self.model(theta, counts_past)
+            forecast = self.model(x=counts_past, theta=theta)
 
             loss = forecast_loss(forecast, counts_future)
             loss.backward()
@@ -316,10 +319,10 @@ class MambaTrainer:
                 counts_norm = counts
             counts_norm = counts_norm.to(self.device)
             theta  = theta.to(self.device)
-            counts_past = counts_norm[:, :-1, :]
+            counts_past = counts_norm[:, :1, :]
             counts_future = counts_norm[:, 1:, :]
 
-            forecast = self.model(theta, counts_past)
+            forecast = self.model(x=counts_past, theta=theta)
             loss = forecast_loss(forecast, counts_future)
 
             totals["loss"] += loss.item()
@@ -348,7 +351,7 @@ class MambaTrainer:
         }
 
         train_loader = DataLoader(train_ds, batch_size=self.config["training"]["batch_size"], shuffle=True)
-        val_loader   = DataLoader(val_ds,   batch_size=self.config["training"]["batch_size"], shuffle=False)
+        val_loader = DataLoader(val_ds,   batch_size=self.config["training"]["batch_size"], shuffle=False)
 
         # --- training loop ---
         history = []
@@ -358,10 +361,11 @@ class MambaTrainer:
             self.scheduler.step()
 
             history.append({"epoch": epoch, "train": tr, "val": vl})
-            self.diag.record_epoch(
-                epoch=epoch, train_loss=tr['loss'], val_loss=vl['loss'],
-                model=self.model, val_dataset=val_ds, device=self.device,
-            )
+            if self.diag is not None:
+                self.diag.record_epoch(
+                    epoch=epoch, train_loss=tr['loss'], val_loss=vl['loss'],
+                    model=self.model, val_dataset=val_ds, device=self.device,
+                )
 
             print(
                 f"Epoch {epoch:3d}/{self.config['training']['n_epochs']} | "
@@ -369,7 +373,7 @@ class MambaTrainer:
                 f"val loss {vl['loss']:.4f} "
             )
 
-        self.diag.save_all()
+        if self.diag is not None: self.diag.save_all()
         return datasets, history
 
     def save_model(
@@ -387,6 +391,74 @@ class MambaTrainer:
             },
             self.experiment_dir / f"{filename}.pt",
         )
+
+class SIRDMambaTrainer(MambaTrainer):
+    """
+    Trainer class for training Mamba-based models on SIRD data. Models are
+    trained to generate descriptors of pandemic SIRD proportions.
+
+    Parameters
+    ----------
+    config : dict
+        Configuration for Mamba training.
+    """
+    def train_epoch(
+        self,
+        loader: DataLoader,
+    ) -> dict[str, float]:
+        self.model.train()
+        totals = dict(loss=0.)
+        n_steps = self.config["training"].get("n_steps", 1)
+
+        for counts, descriptor in loader:
+            counts = counts.to(self.device)
+            descriptor = descriptor.to(self.device)
+            x0 = counts[:, :1, :]
+            target = descriptor[:, 1:n_steps+1, :]
+
+            self.optimiser.zero_grad()
+            if n_steps > 1:
+                predictions = self.model.rollout(x0, n_steps)
+            else:
+                predictions = self.model(x=x0, theta=None)
+
+            loss = forecast_loss(predictions, target)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            self.optimiser.step()
+
+            totals["loss"] += loss.item()
+
+        n = len(loader)
+        return {k: v / n for k, v in totals.items()}
+
+
+    @torch.no_grad()
+    def val_epoch(
+        self,
+        loader: DataLoader,
+    ):
+        self.model.eval()
+        totals = dict(loss=0.)
+        n_steps = self.config["training"].get("n_steps", 1)
+
+        for counts, descriptor in loader:
+            counts = counts.to(self.device)
+            descriptor = descriptor.to(self.device)
+            x0 = counts[:, :1, :]
+            target = descriptor[:, 1:n_steps+1, :]
+
+            if n_steps > 1:
+                predictions = self.model.rollout(x0, n_steps)
+            else:
+                predictions = self.model(x=counts_past, theta=None)
+
+            loss = forecast_loss(predictions, target)
+
+            totals["loss"] += loss.item()
+
+        n = len(loader)
+        return {k: v / n for k, v in totals.items()}
 
 if __name__ == "__main__":
     # Replace this with your SyntheticEpiDataset
