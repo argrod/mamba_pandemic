@@ -259,6 +259,8 @@ class SyntheticDataset(Dataset):
         self.n_output_steps = n_output_steps
         self.mode = mode
 
+        self.index_map = []
+
         default_low, default_high = self._THETA_DEFAULTS[mode]
         if theta_low is None:
             theta_low  = default_low
@@ -294,12 +296,18 @@ class SyntheticDataset(Dataset):
             for idx in range(self.n_trajectories)
         ])
 
+        for idx, traj in enumerate(self.trajectories):
+            T = traj.shape[0]
+            max_start = T - (self.input_len + self.n_output_steps)
+            for t0 in range(max_start + 1):
+                self.index_map.append((idx, t0))
+
         if mode == "sird":
             self.traj_descriptors = torch.stack([trajectory_descriptors(x) for x in self.trajectories])
 
 
     def __len__(self) -> int:
-        return len(self.trajectories)
+        return len(self.index_map)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         """
@@ -311,26 +319,31 @@ class SyntheticDataset(Dataset):
         if self.n_output_steps is not None:
             traj_idx, t0 = self.index_map[idx]
             traj = self.trajectories[traj_idx]
-            thetas = self.thetas[idx]
+            desc = self.traj_descriptors[traj_idx]
+
         if self.mode == "sird":
             if self.n_output_steps is None:
                 return self.trajectories[idx], self.traj_descriptors[idx]
             else:
                 past = traj[t0 : t0 + self.input_len]
-                future = self.traj_descriptors[t0 + self.input_len : t0 + self.input_len + self.output_len]
+                future_desc = desc[
+                    t0 + self.input_len : t0 + self.input_len + self.n_output_steps
+                ]
                 return (
-                    torch.tensor(past, dtype=torch.float32),
-                    torch.tensor(future, dtype=torch.float32),
+                    torch.tensor(past),
+                    torch.tensor(future_desc),
                 )
         elif self.mode in ["simple", "sincos"]:
             if self.n_output_steps is None:
                 return self.trajectories[idx], self.thetas[idx]
             else:
                 past = traj[t0 : t0 + self.input_len]
-                future = traj[t0 + self.input_len : t0 + self.input_len + self.output_len]
+                future = traj[
+                    t0 + self.input_len : t0 + self.input_len + self.n_output_steps
+                ]
                 return (
-                    torch.tensor(past, dtype=torch.float32),
-                    torch.tensor(future, dtype=torch.float32),
+                    torch.tensor(past),
+                    torch.tensor(future),
                 )
 
 class SinCosDataset(Dataset):
