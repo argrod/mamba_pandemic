@@ -136,7 +136,7 @@ def train_epoch(
         counts_future = counts[:, 1:, :]
 
         optimiser.zero_grad()
-        forecast = model(theta, counts_past)
+        forecast = model(x=counts_past, theta=theta)
 
         loss = forecast_loss(forecast, counts_future)
         loss.backward()
@@ -159,7 +159,7 @@ def val_epoch(model, loader, device):
         counts_past = counts[:, :-1, :]
         counts_future = counts[:, 1:, :]
 
-        forecast = model(theta, counts_past)
+        forecast = model(theta=theta, x=counts_past)
         loss = forecast_loss(forecast, counts_future)
 
         totals["loss"] += loss.item()
@@ -353,7 +353,7 @@ class MambaTrainer:
         }
 
         train_loader = DataLoader(train_ds, batch_size=self.config["training"]["batch_size"], shuffle=True)
-        val_loader = DataLoader(val_ds,   batch_size=self.config["training"]["batch_size"], shuffle=False)
+        val_loader = DataLoader(val_ds, batch_size=self.config["training"]["batch_size"], shuffle=False)
 
         # --- training loop ---
         history = []
@@ -406,10 +406,10 @@ class SIRDMambaTrainer(MambaTrainer):
     """
     def __init__(
         self,
-        n_output_steps: int = 1,
+        config: dict,
     ):
-        super().__init__()
-        self.n_output_steps = n_output_steps
+        super().__init__(config)
+        self.n_output_steps = self.config["model"]["n_output_steps"]
 
     def train_epoch(
         self,
@@ -423,9 +423,9 @@ class SIRDMambaTrainer(MambaTrainer):
             descriptor_future = descriptor_future.to(self.device) # [batch_size, output_steps, n_descriptors]
 
             self.optimiser.zero_grad()
-            forecast = self.model(counts_past, descriptor_future)
+            forecast = self.model(x=counts_past, theta=None)
 
-            loss = forecast_loss(forecast, theta=None)
+            loss = forecast_loss(forecast, descriptor_future)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
             self.optimiser.step()
@@ -449,7 +449,7 @@ class SIRDMambaTrainer(MambaTrainer):
             counts_past = counts_past.to(self.device)
             descriptor_future = descriptor_future.to(self.device)
 
-            forecast = self.model(counts_past, theta=None)
+            forecast = self.model(x=counts_past, theta=None)
 
             loss = forecast_loss(forecast, descriptor_future)
 
