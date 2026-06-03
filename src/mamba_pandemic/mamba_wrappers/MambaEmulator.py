@@ -47,6 +47,14 @@ class MambaEmulator(nn.Module):
     constrain_positive : bool, optional
         Option to constrain output to positive only (if using counts or
         proportion data). Defaults to False.
+    autoreg_rollout : bool, optional
+        Option to use autoregressive rollout for model predictions. If True,
+        model predicts from time t to time t + n_output_steps, then takes first
+        step of prediction as the new time t. Predictions are repeated
+        n_output_steps times to achieve the desired number of output steps. If
+        False, prediction is from single model run, predicting n_output_steps.
+        Option should **only** be selected if model is intended to output the
+        same data as input. Defaults to False.
     """
 
     def __init__(
@@ -62,6 +70,7 @@ class MambaEmulator(nn.Module):
         d_conv: int = 4,
         expand: int = 2,
         constrain_positive: bool = False,
+        autoreg_rollout: bool = False,
     ):
         super().__init__()
 
@@ -72,10 +81,14 @@ class MambaEmulator(nn.Module):
         self.n_params = n_params
         self.d_model = d_model
         self.constrain_positive = constrain_positive
+        self.autoreg_rollout = autoreg_rollout
 
         # input projection #
         # project inputs into d_model space for Mamba layers
-        self.input_proj = nn.Linear(self.n_compartments * self.n_input_steps, self.d_model)
+        self.input_proj = nn.Linear(
+            self.n_compartments,
+            self.d_model
+        )
 
         # theta projection #
         # project parameter vector of pandemic model inputs to same d_model
@@ -192,71 +205,16 @@ class MambaEmulator(nn.Module):
         # run through Mamba layers
         h = self._run_backbone(h)
 
-        # project to output space at each timestep
-        y_hat = self.output_proj(h) # [B, T, C]
+        # take last runthrough of inputs
+        h_last = h[:, -1, :]
+
+        # project to output space
+        y_hat = self.output_proj(h_last) # [B, T, D]
         # resize for number of output steps
         batch_size = y_hat.shape[0]
-        y_hat = y_hat.reshape(batch_size, self.n_output_steps, -1)
+        y_hat = y_hat.reshape(batch_size, self.n_output_steps, self.n_outputs)
 
         return y_hat
-
-    def rollout(
-        self,
-        x0: torch.Tensor,
-        n_steps: int,
-        theta: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """
-        Differentiable autoregressive rollout for training. Retains computation
-        graph (unlike generate()) for training. Does not use teacher forcing
-        (unlike forward()) so each step conditioned on model's own previous
-        prediction.
-
-        Parameters
-        ----------
-        x0 : torch.Tensor
-            Initial conditions (single timestep seed).
-        n_steps : int
-            Number of steps to roll out.
-        theta : torch.Tensor | None, optional
-            Conditioning parameters. Defaults to None.
-
-        Returns
-        -------
-        torch.Tensor
-            Predicted trajectory.
-        """
-        # # prime SSM state from x0, seqlen_offset stays 0
-        # inference_params = InferenceParams(
-        #     max_seqlen=1 + n_steps,
-        #     max_batch_size=x0.shape[0],
-        # )
-
-        # h0 = self.input_proj(x0)
-        # h0 = self._condition(h0, theta)
-        # inference_params.seqlen_offset = 1
-
-        # autoreg rollout with gradients through each step
-        predictions = []
-        context = x0
-        # step_input = x0[:, -1, :]
-
-        for _ in range(n_steps):
-            h = self.input_proj(context)
-            h = self._condition(h, theta)
-            h = self._run_backbone(h)
-            # h_step = self._condition(self.input_proj(step_input.unsqueeze(1)), theta)
-            # h_out = self._run_backbone(h_step, inference_params)
-            y_next = self.output_proj(h[:, -1, :])
-            predictions.append(y_next)
-
-            # append prediction to context for next iteration
-            context = torch.cat(
-                [context, y_next.unsqueeze(1)], dim=1
-            )
-            # inference_params.seqlen_offset += 1
-
-        return torch.stack(predictions, dim=1)
 
     # autoreg generation (inference)
     @torch.no_grad()
@@ -298,6 +256,9 @@ class MambaEmulator(nn.Module):
         T_s = x0.shape[1]
         if theta is not None:
             h_theta = self.theta_proj(theta).unsqueeze(1) # [B,1,d_model]
+
+        if not self.autoreg_rollout:
+            return self.forward(x0, theta)
 
         # Allocate cache for the full sequence length
         inference_params = InferenceParams(
